@@ -23,5 +23,5 @@ core_system_dsh_plugin/
 2. **submodule 每次指向最新**：core 仓 main 前进后，本仓 `git submodule update --remote core_system` 跟随（不锁死旧版）。
 3. connector 契约（get/plan/apply/verify/undo 幂等）以 core_system 声明仓 concepts/connector.md 为准；本仓实现不定义新语义。
 4. 声明/设计/可行性仍在 core_system（声明）与 core_system_instance（实现形式）两仓；本仓只放代码。
-5. **前端权威 = core_system_workservice `web/`**：2026-11-27 起 v1 旧 client 载体已删除（plugin 为纯服务端 adapter）；console 即默认入口 `/core-console/`（`/core-console/v2` 仅 302 兼容），前端产物随 submodule pin 的 `web/dist` 零构建启动。
+5. **前端权威 = core_system_workservice `web/`**：2026-11-27 起 v1 旧 client 载体已删除（plugin 为纯服务端 adapter）；console 即默认入口 `/core-console/`（`/core-console/v2` 仅 302 兼容）。2026-11-29 起 dist 构建产物**不入库**：submodule 路径的 `web/dist` 须本地构建（`cd core_system/web && npm ci && npm run build`）或以 `CORE_CONSOLE_WEB_DIST` env 指路——产物缺席=503 诚实词形。
 6. **源文件 ≤800 行（R-ENG-7 红线）**：.ts/.js/.mjs/.css/.go 全适用；checker=core_design `lint/max-file-lines.sh`（本仓随行副本 `plugin/lint/max-file-lines.sh`，过渡期豁免清单 `.max-file-lines-allowlist` 已随 v1 删除清空）。

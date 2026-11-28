@@ -38,11 +38,16 @@ is_allowed() {
   return 1
 }
 
-# 代码扩展过滤（.ts/.js/.mjs/.cjs/.css/.go）；排除 dist/、lockfile、go.sum（生成物豁免）。
+# 代码扩展过滤（.ts/.js/.mjs/.cjs/.css/.go）；排除 node_modules、lockfile、go.sum。
+# 2026-11-29 用户裁决：dist/ 构建产物不再豁免——tracked dist 文件=违规（产物不入库）。
 violations=0
 while IFS= read -r f; do
   case "$f" in
-    */dist/*|*/node_modules/*|package-lock.json|npm-shrinkwrap.json|*/go.sum) continue ;;
+    */dist/*)
+      echo "RED $f (tracked dist/ 构建产物——不入库：git rm --cached 后 .gitignore)"
+      violations=$((violations + 1))
+      continue ;;
+    */node_modules/*|package-lock.json|npm-shrinkwrap.json|*/go.sum) continue ;;
   esac
   is_allowed "$f" && continue
   lines=$(wc -l < "$REPO_ROOT/$f" | tr -d ' ')

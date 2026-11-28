@@ -4,7 +4,8 @@
 //   GET /core-console/v2[/]                 → 302 /core-console/（历史词形兼容，不再作为入口名）
 // 2026-11-27 用户裁决：不再叫 v2——本面即默认控制台；v1（plugin/client 旧前端巨石）整体删除。
 // 产物来源解析序：env CORE_CONSOLE_WEB_DIST → <仓根>/core_system/web/dist（workservice
-// submodule 在插件仓根，pin 自带入库 dist——零构建启动）。产物缺席=503 诚实词形（不冒充 404）。
+// submodule 在插件仓根；2026-11-29 用户裁决 dist 不入库——submodule 路径须本地 `npm run
+// build` 产出产物，env 指路可换构建面）。产物缺席=503 诚实词形（不冒充 404）。
 // 鉴权同族 fail-closed：connection 栅栏缺席=401 拒全部；非 GET=405。
 import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs'
 import { join, resolve, basename } from 'node:path'
