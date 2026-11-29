@@ -21,8 +21,9 @@ import { mountConsoleWeb } from './console-web.ts'
 import { createChatFacesClientHandler, createChatSendHandler, createChatStopHandler, type ChatFacesDeps } from '../bridges/chatfaces.ts'
 import { createChatUploadHandler, createChatUploadAssetHandler,
   CONSOLE_CHAT_UPLOAD_PATH, CONSOLE_CHAT_UPLOAD_ASSETS } from '../bridges/chatupload.ts'
+import { fetchCtx37Pack, mergeCtx37Payload, createCtx37PromptDecorator, createCtx37RecapHandler } from '../bridges/ctxpack.ts'
 import { CONSOLE_CHAT_SEND_PATH, CONSOLE_CHAT_STOP_PATH, CONSOLE_CHATFACES_CLIENT_PATH, CONSOLE_EVENT_PUB_PATH,
-  CONSOLE_CHAT_SESSIONS_PATH, CONSOLE_CHAT_CREATE_PATH, CONSOLE_CHAT_TRANSCRIPT_PATH, CONSOLE_CHAT_STATE_PATH, CONSOLE_TASK_SESSIONS_PATH } from '../config.ts'
+  CONSOLE_CHAT_SESSIONS_PATH, CONSOLE_CHAT_CREATE_PATH, CONSOLE_CHAT_TRANSCRIPT_PATH, CONSOLE_CHAT_STATE_PATH, CONSOLE_TASK_SESSIONS_PATH, CONSOLE_CTX37_RECAP_PATH } from '../config.ts'
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -126,7 +127,7 @@ const UPSTREAM_ALLOWED = /^\/v1\//
  * 非 GET=405（allow: GET——查询面只读，写路径不经浏览器代理）。
  */
 export function createConsoleApiHandler(opts: {
-  bridge: { url: string }
+  bridge: { url: string; ctx37Url?: string }
   reject?: (req: { headers: unknown }) => 401 | 403 | undefined
   fetchImpl?: FetchLike
 }) {
@@ -163,7 +164,22 @@ export function createConsoleApiHandler(opts: {
       sendJson(res, 502, { error: `cored 不可达: ${String((e as Error)?.message ?? e)}` })
       return
     }
-    const text = await upstream.text()
+    let text = await upstream.text()
+    // issue #37 第一段：会话上下文读面同源换装——ctx37 真包（degraded=false+revision）优先，
+    // 缺席/失败/降级包=原样透传 G-14 诚实降级载荷（面板零改动即读真包）。
+    if (upstream.ok) {
+      const ctxMatch = /^\/v1\/sessions\/([^/]+)\/context$/.exec(rest.split('?')[0])
+      if (ctxMatch) {
+        try {
+          const basePayload = JSON.parse(text)
+          const pack = await fetchCtx37Pack({
+            bridge: opts.bridge, sessionId: decodeURIComponent(ctxMatch[1]),
+            fetchImpl: opts.fetchImpl,
+          })
+          text = JSON.stringify(mergeCtx37Payload(basePayload, pack, 'ctx37').payload)
+        } catch { /* 坏载荷=原样透传，不伪造装配包 */ }
+      }
+    }
     res.statusCode = upstream.status
     res.setHeader('content-type', 'application/json; charset=utf-8')
     res.setHeader('cache-control', 'no-store')
@@ -179,10 +195,12 @@ export function mountConsoleRoutes(ctx: {
   // 对话通路 prompt/cancel 面（chat-send/chat-stop 后端——sessionController 直调；selfheal 桥同款软出现）
   const chatDeps: ChatFacesDeps & { cancel?: ((req: { sessionId: string }) => unknown) | null } = { prompt: null, cancel: null }
   const transcriptDeps: SessionControllerDeps = { sc: null }
+  // issue #37 第一段/第二段：首个 prompt 真注入 ContextPack 背景前缀，跨轮 prefix 稳定复用。
+  const decoratePrompt = createCtx37PromptDecorator({ bridge })
   ctx.inject(['sessionController'], (sub: any) => {
     const sc = Reflect.get(sub, 'sessionController')
     if (sc && typeof sc.prompt === 'function') {
-      chatDeps.prompt = (req) => sc.prompt(req, AbortSignal.timeout(10_000))
+      chatDeps.prompt = decoratePrompt((req, signal) => sc.prompt(req, signal ?? AbortSignal.timeout(10_000)))
       // C-02 停止通路（cancel 面=agent-comm interrupt 同源真通路；缺席宿主=503 诚实词形）
       if (typeof sc.cancel === 'function') chatDeps.cancel = (req) => sc.cancel(req)
       // 自有对话面转录桥（§对话界面批——sc.list/create/page/state 直调面）
@@ -283,6 +301,11 @@ export function mountConsoleRoutes(ctx: {
     unregisters.push(webServer.register({
       kind: 'exact', path: CONSOLE_TASK_SESSIONS_PATH,
       handler: createTaskSessionsHandler({ deps: transcriptDeps, reject }),
+    }))
+    // issue #37 第三段 partial：属性回整候选回灌（候选可见、不自动 apply）
+    unregisters.push(webServer.register({
+      kind: 'exact', path: CONSOLE_CTX37_RECAP_PATH,
+      handler: createCtx37RecapHandler({ bridge, reject }),
     }))
     const wsUnregister = mountConsoleWsUpgrade(webServer, { bridge, reject })
     if (wsUnregister) unregisters.push(wsUnregister)

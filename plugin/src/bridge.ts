@@ -45,6 +45,8 @@ export interface CoreSystemBridge extends CoreSystemQueryHandle {
   scheme: Record<string, unknown> | null
   /** 对象类型名清单（GET /v1/scheme/kinds 投影）。 */
   kinds: string[] | null
+  /** issue #37 第一段装配面基址（CORED_CTX37_READY 行解析；缺席=''——面板/注入诚实降级）。 */
+  ctx37Url: string
 }
 
 /** 解析 cored 就绪行（契约：cored-bridge.md §1）：`CORED_READY addr=… scheme_version=… kinds=<n> [apply=on|off]`。
@@ -53,6 +55,12 @@ export function parseReadyLine(line: string): { addr: string; schemeVersion: str
   const m = /^CORED_READY addr=(\S+) scheme_version=(\S+) kinds=(\d+)/.exec(line.trim())
   if (!m) return null
   return { addr: m[1], schemeVersion: m[2], kinds: Number(m[3]) }
+}
+
+/** 解析 ctx37 装配面就绪行（纯新增，不改变 CORED_READY 契约）：`CORED_CTX37_READY addr=…`。 */
+export function parseCtx37ReadyLine(line: string): string | null {
+  const m = /^CORED_CTX37_READY addr=(\S+)/.exec(line.trim())
+  return m ? m[1] : null
 }
 
 /** 构造对象读面 URL（路径段逐段转义，scope 经查询串注入；只产生 GET 地址，无写端点）。 */
@@ -115,6 +123,7 @@ export function makeBridge(): CoreSystemBridge {
     url: '',
     scheme: null,
     kinds: null,
+    ctx37Url: '',
     get: (kind, scope, name) => query(fetch, objectsUrl(bridge.url, kind, name, scope), projectObject),
     list: (kind, scope) => query(fetch, objectsUrl(bridge.url, kind, undefined, scope), projectRefs),
   }

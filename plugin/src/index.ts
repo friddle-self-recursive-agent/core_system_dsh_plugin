@@ -14,7 +14,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import type { Config } from './config.ts'
 import { makeBridge, probeScheme, writeCoredAddr } from './bridge.ts'
-import { parseReadyLine } from './bridge.ts'
+import { parseReadyLine, parseCtx37ReadyLine } from './bridge.ts'
 import { createCommState, type CommState } from './tools/agent-comm.ts'
 import { mountAgentCommTools } from './tools/agent-comm.ts'
 import { mountConsoleRoutes } from './routes/console.ts'
@@ -30,6 +30,7 @@ export {
   CONSOLE_API_PREFIX, CONSOLE_APPLY_PATH, CONSOLE_DRAFTS_PATH, CONSOLE_DESIGN_DOCS_PATH,
   CONSOLE_INTAKE_PATH, CONSOLE_SESSION_HEARTBEAT_PATH, CONSOLE_COMM_PATH, CONSOLE_SERVICE_PROJECTS_PATH,
   CONSOLE_WS_PATH, CONSOLE_WS_UPSTREAM_PATH, SELFHEAL_BOUNCE_PATH, SELFHEAL_HEARTBEAT_PHASE,
+  CONSOLE_CTX37_RECAP_PATH,
   DEFAULT_HEAL_WORD, DEFAULT_DRAFT_FIELD_MANAGER, DEFAULT_APPLY_SUBJECT,
   WAKE_SPAWN_PATH, TASK_SPAWN_PATH, SERVICE_SPAWN_PATH,
   CONSOLE_CHAT_SEND_PATH, CONSOLE_CHATFACES_CLIENT_PATH, CONSOLE_EVENT_PUB_PATH,
@@ -39,7 +40,7 @@ export { sendJson, readRequestBody } from './http.ts'
 export type {
   CoreObjectRef, CoreObject, CoreQueryResult, CoreSystemQueryHandle, CoreSystemBridge,
 } from './bridge.ts'
-export { parseReadyLine, createQueryHandle } from './bridge.ts'
+export { parseReadyLine, parseCtx37ReadyLine, createQueryHandle } from './bridge.ts'
 export {
   createConsoleApiHandler, createServiceProjectsHandler,
   defaultServiceProjectsRoot, mountConsoleRoutes, mountConsoleProxy,
@@ -66,6 +67,12 @@ export { mountTaskSpawnBridge } from './bridges/task-spawn.ts'
 export { mountServiceSpawnBridge } from './bridges/service-spawn.ts'
 // 会话文档修改留痕面（issue #35 docface）：工具调用桥挂载 + 纯函数（测试直测锚点）。
 export { mountDocFace, docEditOf, designRepoOf, isDocFacePath, sessionInvolved, parseDocEditDedup } from './docface.ts'
+// issue #37 三段式上下文装配/注入面（第一段真包读面、第二段 prefix 复用、第三段 partial 候选）。
+export {
+  ctx37Base, fetchCtx37Pack, readCtxPolicy, mergeCtx37Payload, createCtx37PromptDecorator,
+  postCtx37Recap, createCtx37RecapHandler,
+} from './bridges/ctxpack.ts'
+export type { Ctx37Pack, Ctx37Fetch, Ctx37Prompt } from './bridges/ctxpack.ts'
 
 export default async function apply(ctx: any, config: Config = {}) {
   // agent-comm 运行时落账状态（一次激活一份：mailbox=v0.1 既有 + journal=E6 comm 流水）——
@@ -149,6 +156,8 @@ export default async function apply(ctx: any, config: Config = {}) {
     const bridge = makeBridge()
     bridgeRef = bridge
     bridge.url = config.coredUrl
+    // issue #37 attach 模式：ctx37 回环面可能由外部部署预置（env 显式地址）；缺席=诚实降级。
+    bridge.ctx37Url = String(process.env.CORE_SYSTEM_CTX37_ADDR || '').trim()
     writeCoredAddr(config.coredAddrFile, bridge.url)
     ctx.provide('coreSystem', bridge)
     mountConsoleRoutes(ctx, bridge, config.applySubject, comm, config.serviceProjectsRoot)
@@ -193,6 +202,9 @@ export default async function apply(ctx: any, config: Config = {}) {
   const coredBin = config.coredBin || process.env.CORE_SYSTEM_CORED_BIN || 'cored'
   const readyTimeoutMs = config.readyTimeoutMs ?? 10_000
   const args = [...(config.coredArgs ?? []), '--scheme', schemePath]
+  // issue #37：ctx37 装配面随 cored 子进程 init 起 listener（:0=内核分配端口，
+  // CORED_CTX37_READY 行回填 bridge.ctx37Url）；env 未设则 cored 零副作用。
+  if (!process.env.CORE_SYSTEM_CTX37_ADDR) process.env.CORE_SYSTEM_CTX37_ADDR = '127.0.0.1:0'
   const child: ChildProcess = spawn(coredBin, args, { stdio: ['ignore', 'pipe', 'pipe'] })
   ctx.logger.info('core-system: 拉起 cored（bin=%s scheme=%s pid=%s）', coredBin, schemePath, child.pid)
 
@@ -224,6 +236,8 @@ export default async function apply(ctx: any, config: Config = {}) {
     return
   }
   bridge.url = `http://${ready.addr}`
+  // CORED_CTX37_READY 在 init() 先于 CORED_READY 打印（waitForReady 同缓冲已收全）。
+  if (ready.ctx37Addr) bridge.ctx37Url = `http://${ready.ctx37Addr}`
   writeCoredAddr(config.coredAddrFile, bridge.url)
   ctx.logger.info('core-system: cored 就绪 %s（scheme_version=%s kinds=%d）', bridge.url, ready.schemeVersion, ready.kinds)
 
@@ -244,12 +258,13 @@ async function waitForReady(
   child: ChildProcess,
   timeoutMs: number,
   onLog: (line: string) => void,
-): Promise<{ addr: string; schemeVersion: string; kinds: number } | null> {
+): Promise<{ addr: string; schemeVersion: string; kinds: number; ctx37Addr: string } | null> {
   return new Promise((resolve) => {
     let pending = ''
+    let ctx37Addr = ''
     let settled = false
     let errPending = ''
-    const done = (value: { addr: string; schemeVersion: string; kinds: number } | null) => {
+    const done = (value: { addr: string; schemeVersion: string; kinds: number; ctx37Addr: string } | null) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -272,10 +287,12 @@ async function waitForReady(
       pending += chunk.toString()
       let parsed: ReturnType<typeof parseReadyLine> = null
       pending = drain(pending, (line) => {
+        const ctx = parseCtx37ReadyLine(line)
+        if (ctx) ctx37Addr = ctx
         const hit = parseReadyLine(line)
         if (hit && !parsed) parsed = hit
       })
-      if (parsed) done(parsed)
+      if (parsed) done({ ...parsed, ctx37Addr })
     }
     const onStderr = (chunk: Buffer | string) => {
       errPending = drain(errPending + chunk.toString(), onLog)

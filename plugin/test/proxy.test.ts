@@ -135,6 +135,7 @@ test('mountConsoleRoutes：webServer+connection 在场=读代理 prefix + Apply 
     ['exact', CONSOLE_CHAT_STATE_PATH],
     ['exact', CONSOLE_CHAT_CREATE_PATH],
     ['exact', '/core-console/task-sessions'],
+    ['exact', '/core-console/ctx37-recap'],
     ['exact', '/core-console'],
     ['exact', '/core-console/'],
     ['exact', CONSOLE_LEGACY_V2_PATH],
@@ -755,5 +756,118 @@ test('createTaskSessionsHandler：真实会话反查 + 60s 缓存 + 缺 sc=503',
   const r3 = pubRes()
   const hNo = createTaskSessionsHandler({ deps: { sc: null }, reject: allow as any })
   await hNo({ method: 'GET', url: '/core-console/task-sessions?taskIds=dev/x', headers: {} }, r3)
+  assert.equal(r3.statusCode, 503)
+})
+
+// ── issue #37：ctx37 真装配包的面板换装 + 会话首轮注入（新增于既有 test 文件，零 package.json 改动） ──
+import {
+  mergeCtx37Payload, fetchCtx37Pack, createCtx37PromptDecorator,
+  type Ctx37Pack, type Ctx37Fetch,
+} from '../src/index.ts'
+
+const ctx37RealPack: Ctx37Pack = {
+  apiVersion: 'context.core/v1', kind: 'ContextPack', sessionId: 's1', revision: 7, degraded: false,
+  tagSigSource: 'derived', tagSig: [{ tagType: 'mech', tag: 'cache', tagKey: 'mech:cache', weight: 90 }],
+  baseCommands: [{ name: 'context.find', kind: 'read', desc: '检索' }],
+  index: { count: 4, version: 12, docs: [] }, shardsHit: ['mech:cache'], deltaSearched: [],
+  chunks: [{ kind: 'Doc', scope: 'core_system', name: 'ctx', ref: 'Doc/core_system/ctx#index', hash: 'rv:3', why: 'Tag 命中', score: 88 }],
+  prefix: '【背景·基础命令】\n- context.find\n', delta: '（本轮无新增差量 Tag）',
+  tokens: 900, takeBudget: 30000, cacheKey: 'pack:mech:cache:12',
+}
+
+test('#37 面板同源换装：degraded=false + revision + chunks 真包；缺席=原样降级透传', () => {
+  const base = { sessionId: 's1', pack: { degraded: true, chunks: [], takeBudget: 30000 }, override: null, writeGate: { open: true } }
+  const merged = mergeCtx37Payload(base, ctx37RealPack, 'ctx37')
+  assert.equal(merged.real, true)
+  assert.equal(merged.payload.pack.degraded, false)
+  assert.equal(merged.payload.pack.revision, 7)
+  assert.equal(merged.payload.pack.chunks[0].ref, 'Doc/core_system/ctx#index')
+  assert.equal(merged.payload.assembly.source, 'ctx37:v1')
+  assert.equal(merged.payload.writeGate.open, true, 'G-14 既有键原样保留')
+  assert.deepEqual(mergeCtx37Payload(base, null, 'ctx37').payload, base, '真包缺席=原样透传（不冒充真包）')
+  assert.equal(mergeCtx37Payload(base, null, 'ctx37').real, false)
+  assert.equal(mergeCtx37Payload(base, { ...ctx37RealPack, degraded: true }, 'ctx37').real, false)
+})
+
+test('#37 代理 GET /v1/sessions/{id}/context 换装真包；其他 GET 代理零改动', async () => {
+  const calls: string[] = []
+  const f: Ctx37Fetch = (async (input: string) => {
+    calls.push(input)
+    if (input.includes('/ctx37/pack?')) {
+      return { ok: true, status: 200, json: async () => ctx37RealPack, text: async () => JSON.stringify(ctx37RealPack) }
+    }
+    const body = { sessionId: 's1', pack: { degraded: true, chunks: [] }, writeGate: { open: false } }
+    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) }
+  }) as Ctx37Fetch & FetchLike
+  const h = createConsoleApiHandler({
+    bridge: { url: 'http://127.0.0.1:9/', ctx37Url: 'http://127.0.0.1:8' }, fetchImpl: f as FetchLike,
+  })
+  const res = makeRes()
+  await h({ method: 'GET', url: CONSOLE_API_PREFIX + '/v1/sessions/s1/context', headers: {} }, res)
+  assert.equal(res.statusCode, 200)
+  const body = JSON.parse(res.body)
+  assert.equal(body.pack.degraded, false)
+  assert.equal(body.pack.revision, 7)
+  assert.equal(body.writeGate.open, false)
+  assert.equal(calls.length, 2, '原 G-14 面 + ctx37 真包面各读一次')
+  const res2 = makeRes()
+  await h({ method: 'GET', url: CONSOLE_API_PREFIX + '/v1/events?limit=2', headers: {} }, res2)
+  assert.equal(JSON.parse(res2.body).sessionId, 's1', '非 context 路由零换装')
+})
+
+test('#37 会话首轮真注入 prefix+delta；第二轮不重复（Prefix KV Cache 稳定复用）', async () => {
+  const calls: string[] = []
+  const f: Ctx37Fetch = (async (input: string) => {
+    calls.push(input)
+    if (input.includes('/v1/sessions/')) {
+      return { ok: true, status: 200, json: async () => ({ pack: { tagSigSource: 'override', tagSig: [{ tagKey: 'mech:cache' }], takeBudget: 20000 } }), text: async () => '{}' }
+    }
+    return { ok: true, status: 200, json: async () => ctx37RealPack, text: async () => '{}' }
+  })
+  const received: any[] = []
+  const decorate = createCtx37PromptDecorator({ bridge: { url: 'http://127.0.0.1:9', ctx37Url: 'http://127.0.0.1:8', scheme: null, kinds: null, get: async () => ({ ok: false, status: null }) as any, list: async () => ({ ok: false, status: null }) as any }, fetchImpl: f })
+  const base = async (req: any) => { received.push(req); return { accepted: true } }
+  const prompt = decorate(base as any)
+  const req = { sessionId: 's-inject', requestId: 'r1', mode: 'queue' as const, content: [{ type: 'text' as const, text: '用户首问' }] }
+  await prompt(req as any)
+  await prompt(req as any)
+  assert.equal(received.length, 2)
+  assert.equal(received[0].content.length, 2, '首轮前置背景段')
+  assert.match(received[0].content[0].text, /ContextPack rev=7/)
+  assert.match(received[0].content[0].text, /背景·基础命令/)
+  assert.equal(received[0].content[1].text, '用户首问')
+  assert.equal(received[1].content.length, 1, '第二轮不再注入（prefix 已在会话历史中复用）')
+  assert.ok(calls.some((u) => u.includes('budget=20000') && u.includes('tags=mech%3Acache')), '面板覆盖 tagSig/budget 透传装配器')
+})
+
+test('#37 ctx37 面缺席/fetch 失败=原样投递（绝不伪造注入）', async () => {
+  const received: any[] = []
+  const decorate = createCtx37PromptDecorator({ bridge: { url: '', ctx37Url: '' } as any })
+  const prompt = decorate((async (req: any) => { received.push(req); return { accepted: true } }) as any)
+  await prompt({ sessionId: 's-off', content: [{ type: 'text', text: '原样' }] } as any)
+  assert.equal(received[0].content.length, 1)
+  assert.equal(received[0].content[0].text, '原样')
+})
+
+test('#37 第三段 partial：候选回灌路由 POST 受理、缺席=503、非 POST=405', async () => {
+  const { createCtx37RecapHandler, CONSOLE_CTX37_RECAP_PATH } = await import('../src/index.ts')
+  const calls: string[] = []
+  const f: Ctx37Fetch = (async (input: string, init?: any) => {
+    calls.push(input + ' ' + String(init?.method))
+    return { ok: true, status: 200, json: async () => ({}), text: async () => '{}' }
+  })
+  const bridge = { url: 'http://127.0.0.1:9', ctx37Url: 'http://127.0.0.1:8' } as any
+  const h = createCtx37RecapHandler({ bridge, fetchImpl: f })
+  const r = makeRes()
+  await h({ method: 'POST', url: CONSOLE_CTX37_RECAP_PATH, headers: {}, body: JSON.stringify({ sessionId: 's3', summary: 'cache 分片有效', attrs: [{ path: 'context.md' }] }) }, r)
+  assert.equal(r.statusCode, 200)
+  assert.equal(JSON.parse(r.body).applied, false)
+  assert.match(calls[0], /\/ctx37\/recap POST/)
+  const r2 = makeRes()
+  await h({ method: 'GET', url: CONSOLE_CTX37_RECAP_PATH, headers: {} }, r2)
+  assert.equal(r2.statusCode, 405)
+  const hOff = createCtx37RecapHandler({ bridge: { url: '', ctx37Url: '' } as any })
+  const r3 = makeRes()
+  await hOff({ method: 'POST', url: CONSOLE_CTX37_RECAP_PATH, headers: {}, body: JSON.stringify({ sessionId: 's3', summary: 'x' }) }, r3)
   assert.equal(r3.statusCode, 503)
 })

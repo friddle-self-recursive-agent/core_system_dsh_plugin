@@ -106,6 +106,8 @@ export const CONSOLE_CHAT_STOP_PATH = '/core-console/chat-stop'
 export const CONSOLE_CHATFACES_CLIENT_PATH = '/core-console/chatfaces.js'
 // Task→真实 dsh session 映射（journal taskId 反查；旧 agentSession=taskId 不是 sessionId）
 export const CONSOLE_TASK_SESSIONS_PATH = '/core-console/task-sessions'
+// issue #37 第三段·属性回整候选回灌面（partial：只落可见候选，不自动 apply）
+export const CONSOLE_CTX37_RECAP_PATH = '/core-console/ctx37-recap'
 // 无尾斜杠——宿主 prefix 匹配语义= url===path || url.startsWith(path+'/')，尾斜杠致双斜杠永不匹配
 // （CT116 活体实证：registered=2 而子路径 404）。
 export const CONSOLE_WEB_ASSETS_PREFIX = '/core-console/assets'
