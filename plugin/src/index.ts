@@ -22,6 +22,7 @@ import { mountSelfHealBridge, type SelfHealBridgeHandle } from './bridges/selfhe
 import { mountWakeBridge, type WakeBridgeHandle } from './bridges/wake.ts'
 import { mountTaskSpawnBridge, type TaskSpawnBridgeHandle } from './bridges/task-spawn.ts'
 import { mountServiceSpawnBridge, type ServiceSpawnBridgeHandle } from './bridges/service-spawn.ts'
+import { mountDocFace } from './docface.ts'
 
 // ── 既有导出面兼容（名字与拆分前一致；类型走 export type——type-stripping 安全）────────
 export type { Config } from './config.ts'
@@ -63,6 +64,8 @@ export { createChatFacesClientHandler, createChatSendHandler, createChatStopHand
 export type { TaskSpawnBridgeHandle } from './bridges/task-spawn.ts'
 export { mountTaskSpawnBridge } from './bridges/task-spawn.ts'
 export { mountServiceSpawnBridge } from './bridges/service-spawn.ts'
+// 会话文档修改留痕面（issue #35 docface）：工具调用桥挂载 + 纯函数（测试直测锚点）。
+export { mountDocFace, docEditOf, designRepoOf, isDocFacePath, sessionInvolved, parseDocEditDedup } from './docface.ts'
 
 export default async function apply(ctx: any, config: Config = {}) {
   // agent-comm 运行时落账状态（一次激活一份：mailbox=v0.1 既有 + journal=E6 comm 流水）——
@@ -150,6 +153,7 @@ export default async function apply(ctx: any, config: Config = {}) {
     ctx.provide('coreSystem', bridge)
     mountConsoleRoutes(ctx, bridge, config.applySubject, comm, config.serviceProjectsRoot)
     mountAgentCommTools(ctx, bridge, comm)
+    mountDocFace(ctx, { bridge, subject: config.applySubject, logger: ctx.logger })
     if (typeof ctx.effect === 'function' && selfheal) {
       ctx.effect(() => () => selfheal?.stop(), 'core-system:selfheal-bridge')
     }
@@ -224,6 +228,8 @@ export default async function apply(ctx: any, config: Config = {}) {
   ctx.logger.info('core-system: cored 就绪 %s（scheme_version=%s kinds=%d）', bridge.url, ready.schemeVersion, ready.kinds)
 
   await probeScheme(bridge.url, bridge)
+  // docface 留痕桥（issue #35）：cored 就绪后挂会话工具调用观测面——失败只 warn 不阻断宿主。
+  mountDocFace(ctx, { bridge, subject: config.applySubject, logger: ctx.logger })
   ctx.logger.info(
     'core-system: scheme 查询完成 —— %s/%s（kinds=%d：%s）；持续查询句柄已挂 ctx.coreSystem（get/list，只读）',
     (bridge.scheme as any)?.apiVersion ?? '?',
