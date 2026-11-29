@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   classifyExit, patchTaskStatus, runTaskAgent, taskIdOf,
+  tailLineOf, errorCodeOf, progressAction,
 } from '../src/bridges/task-agent-runner.mjs'
 
 const DOC = `---
@@ -188,6 +189,34 @@ test('规则12 回收：正常退出但执行体未落终态 → phase=ready 重
   const types = env.events.map((e) => e.type)
   assert.deepEqual(types, ['TaskStateChanged'])
   assert.equal(env.events[0].dedupKey, 'task:self-recursive-core/probe-502:ready')
+})
+
+test('#2 日志尾行/错误码词形：尾行取最后一行、错误码优先输出字面、心跳带时间戳', () => {
+  assert.equal(tailLineOf('first line\nsecond line\n'), 'second line')
+  assert.equal(tailLineOf(''), '')
+  assert.equal(tailLineOf('a\n\n  b  \n'), 'b')
+  assert.equal(errorCodeOf('dsh: SERVER: 502 ZCode did not stream code=0/empty', 1), '502(code=0/empty)')
+  assert.equal(errorCodeOf('code=0/empty upstream 502', 1), '502(code=0/empty)')
+  assert.equal(errorCodeOf('permission denied', 7), 'exit=7')
+  assert.equal(errorCodeOf('ok', 0), '无')
+  const beat = progressAction(new Date('2026-11-29T07:20:00.000Z'), 1, 3, '工具调用完成', '无')
+  assert.match(beat, /runner 心跳\[2026-11-29T07:20:00\.000Z\] attempt=1\/3/)
+  assert.match(beat, /日志尾行：工具调用完成 · 错误码：无/)
+})
+
+test('#2 心跳投影：执行输出推进 lastAction 日志尾行+错误码+时间，失败 lastError 带错误码', async () => {
+  const env = fakeEnv({ outputs: [{ code: 1, output: '正在写入文件\nSTEP 7 error code=700' }] })
+  const now = new Date('2026-11-29T07:22:00.000Z')
+  await runTaskAgent({ ...env.opts, taskPath: '/fake/task.yaml', now: () => now })
+  const beats = env.applies.filter((a) => String(a.content).includes('日志尾行：'))
+  assert.ok(beats.length >= 1, '执行推进应写日志尾行到 lastAction')
+  const lastBeat = beats[beats.length - 1].content
+  assert.match(lastBeat, /日志尾行：STEP 7 error code=700/)
+  assert.match(lastBeat, /错误码：700/)
+  assert.match(lastBeat, /心跳\[2026-11-29T07:22:00\.000Z\]/)
+  const failed = env.applies.filter((a) => String(a.content).includes('"failed"'))
+  assert.equal(failed.length, 1)
+  assert.match(failed[0].content, /lastError: "错误码：700；/)
 })
 
 test('规则12 兜底：重拉预算耗尽（attempts≥3）→ failed+Escalate 转人工', async () => {

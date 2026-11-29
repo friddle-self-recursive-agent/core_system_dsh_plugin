@@ -32,6 +32,30 @@ export function classifyExit(output, exitCode) {
   return has502 && codeZero && emptyReply ? 'transient-502' : 'fatal'
 }
 
+/** 日志尾行（#2 心跳细粒度）：多行输出只取最后一行、压空白、封顶，落 Task.status.lastAction。 */
+export function tailLineOf(output) {
+  const lines = String(output || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+  return (lines[lines.length - 1] || '').replace(/\s+/g, ' ').slice(0, 240)
+}
+
+/** 错误码（#2）：优先输出里的 502/code=N 字面，其次进程 exit 码，缺席=无（不编造）。 */
+export function errorCodeOf(output, exitCode) {
+  const text = String(output || '')
+  const paired = text.match(/\b(4\d{2}|5\d{2})\b[\s\S]{0,80}?\bcode\s*[=:]\s*0\b/i)
+    || text.match(/\bcode\s*[=:]\s*0\b[\s\S]{0,80}?\b(4\d{2}|5\d{2})\b/i)
+  if (paired) return `${paired[1]}(code=0/empty)`
+  const explicit = text.match(/\b(?:ZCode|code|status)\s*[=:]\s*(\d{2,4})\b/i) || text.match(/\bHTTP\s+(\d{3})\b/i)
+  if (explicit) return explicit[1]
+  if (Number.isFinite(exitCode) && exitCode !== 0) return `exit=${exitCode}`
+  return '无'
+}
+
+/** 细粒度心跳词形（任务详情按标签解析：日志尾行/错误码/心跳时间）。 */
+export function progressAction(at, attempt, attempts, tail, code) {
+  const iso = at instanceof Date && !Number.isNaN(at.getTime()) ? at.toISOString() : String(at || '')
+  return `runner 心跳[${iso}] attempt=${attempt}/${attempts} · 日志尾行：${tail || '—'} · 错误码：${code || '无'}`
+}
+
 /** 从任务文件读 taskId（YAML 标量；宽松，不引 yaml 依赖）。 */
 export function taskIdOf(text) {
   const m = String(text || '').match(/^taskId:\s*(.+?)\s*$/m)
@@ -151,7 +175,7 @@ export async function publishEvent(opts, type, taskId, dedupKey, level) {  const
   }
 }
 
-function runOnce(opts, taskPath) {
+function runOnce(opts, taskPath, onOutput) {
   return new Promise((resolve) => {
     let child
     try {
@@ -166,6 +190,7 @@ function runOnce(opts, taskPath) {
     const take = (chunk) => {
       const s = String(chunk)
       out = (out + s).slice(-OUTPUT_CAP)
+      try { onOutput?.(out) } catch { /* 心跳写面失败不打断执行体 */ }
     }
     child.stdout?.on('data', take)
     child.stderr?.on('data', take)
@@ -210,20 +235,42 @@ export async function runTaskAgent(userOpts = {}) {
   const attempts = Math.max(1, opts.maxAttempts)
   let last = { code: -1, output: '' }
   for (let attempt = 1; attempt <= attempts; attempt++) {
+    const progress = { tail: '', code: '无' }
+    // 输出驱动的心跳串行化：连续数据块按 1s 节流合并，末帧必写；终态写面前先排空链，
+    // 杜绝迟到心跳覆盖 failed/ready 终态（#2 细粒度进度 + #1 退出回收次序）。
+    let progressChain = Promise.resolve()
+    let lastProgressAt = 0
+    const scheduleHeartbeat = (action) => {
+      progressChain = progressChain
+        .then(() => writeStatus(opts, taskId, { lastAction: action }))
+        .catch(() => {}) // 心跳写面失败不打断执行体
+    }
+    const onOutput = (out) => {
+      progress.tail = tailLineOf(out)
+      progress.code = errorCodeOf(out, 0)
+      const at = Date.now()
+      if (at - lastProgressAt >= 1000) {
+        lastProgressAt = at
+        scheduleHeartbeat(progressAction(opts.now(), attempt, attempts, progress.tail, progress.code))
+      }
+    }
     await writeStatus(opts, taskId, {
       phase: 'running',
-      lastAction: `第 ${attempt}/${attempts} 次拉起 headless（task-agent-runner 心跳，${opts.now().toISOString()}）`,
+      lastAction: `第 ${attempt}/${attempts} 次拉起 headless（${opts.now().toISOString()}）` +
+        ` · 日志尾行：${progress.tail || '—'} · 错误码：${progress.code}`,
       lastError: '',
     })
     // Task watchdog 规则12 心跳（2026-11-28）：headless 长跑期间每 5m 写一次 lastAction——
     // docs 对象 rv 推进=调度器租约活性锚（watchLeases rv 真相源）；停更超 leaseTtl 才判悬挂。
+    // #2：心跳带日志尾行/错误码/时间戳——running 任务心跳时间随执行推进刷新。
     const hb = setInterval(() => {
-      void writeStatus(opts, taskId, {
-        lastAction: `runner 心跳（headless 在跑，attempt=${attempt}/${attempts}，${opts.now().toISOString()}）`,
-      }).catch(() => {})
+      scheduleHeartbeat(progressAction(opts.now(), attempt, attempts, progress.tail, progress.code))
     }, 5 * 60 * 1000)
-    last = await runOnce(opts, opts.taskPath)
+    last = await runOnce(opts, opts.taskPath, onOutput)
     clearInterval(hb)
+    progress.tail = tailLineOf(last.output)
+    progress.code = errorCodeOf(last.output, last.code)
+    await progressChain // 排空在途心跳——末帧日志尾行/错误码落定后再走终态写面
     const kind = classifyExit(last.output, last.code)
     opts.log(`[task-runner] task=${taskId} attempt=${attempt}/${attempts} exit=${last.code} class=${kind}`)
     if (kind === 'success') {
@@ -246,8 +293,9 @@ export async function runTaskAgent(userOpts = {}) {
         if (att >= 3) {
           const written = await writeStatus(opts, taskId, {
             phase: 'failed',
-            lastError: `重拉预算耗尽（attempts=${att}）：headless 正常退出但执行体始终未落终态——按规则12 转人工介入`,
-            lastAction: `headless 退出回收终态：failed+Escalate（attempt=${attempt}，规则12 人工兜底）`,
+            lastError: `错误码：${progress.code}；重拉预算耗尽（attempts=${att}）：headless 正常退出但执行体始终未落终态——按规则12 转人工介入`,
+            lastAction: `headless 退出回收终态：failed+Escalate（attempt=${attempt}，规则12 人工兜底）` +
+              ` · 日志尾行：${progress.tail || '—'} · 错误码：${progress.code} · 心跳[${opts.now().toISOString()}]`,
           })
           await publishEvent(opts, 'TaskStateChanged', taskId, `task:${taskId}:failed`, 'info')
           await publishEvent(opts, 'Escalate', taskId, `task-watchdog:${taskId}:${attempt}`, 'error')
@@ -255,14 +303,16 @@ export async function runTaskAgent(userOpts = {}) {
         }
         const written = await writeStatus(opts, taskId, {
           phase: 'ready',
-          lastError: `headless 正常退出但执行体未落终态（宽限 ${graceMs}ms 内 phase 仍 running）——回收重拉（规则12）`,
-          lastAction: `headless 退出回收：phase=ready 重拉（attempt=${attempt}，attempts=${att}）`,
+          lastError: `错误码：${progress.code}；headless 正常退出但执行体未落终态（宽限 ${graceMs}ms 内 phase 仍 running）——回收重拉（规则12）`,
+          lastAction: `headless 退出回收：phase=ready 重拉（attempt=${attempt}，attempts=${att}）` +
+            ` · 日志尾行：${progress.tail || '—'} · 错误码：${progress.code} · 心跳[${opts.now().toISOString()}]`,
         })
         await publishEvent(opts, 'TaskStateChanged', taskId, `task:${taskId}:ready`, 'info')
         return { ok: false, attempts: attempt, taskId, classification: kind, recycled: 'ready', statusWritten: written }
       }
       await writeStatus(opts, taskId, {
-        lastAction: `headless 正常退出（attempt=${attempt}，执行体已落终态 phase=${ph}）`,
+        lastAction: `headless 正常退出（attempt=${attempt}，执行体已落终态 phase=${ph}）` +
+          ` · 日志尾行：${progress.tail || '—'} · 错误码：${progress.code} · 心跳[${opts.now().toISOString()}]`,
       })
       return { ok: true, attempts: attempt, taskId, classification: kind }
     }
@@ -271,8 +321,9 @@ export async function runTaskAgent(userOpts = {}) {
         ? `网关瞬态 502（code=0 空 reply）重试上限 ${attempts} 次仍失败（末次 exit=${last.code}）：${tail(last.output)}`
         : `headless 异常退出（exit=${last.code}，非可重试瞬态）：${tail(last.output)}`
       const written = await writeStatus(opts, taskId, {
-        phase: 'failed', lastError: reason,
-        lastAction: `headless 退出回收：failed + lastError + TaskStateChanged(failed) + Escalate（attempt=${attempt}）`,
+        phase: 'failed', lastError: `错误码：${progress.code}；${reason}`,
+        lastAction: `headless 退出回收：failed + lastError + TaskStateChanged(failed) + Escalate（attempt=${attempt}）` +
+          ` · 日志尾行：${progress.tail || '—'} · 错误码：${progress.code} · 心跳[${opts.now().toISOString()}]`,
       })
       await publishEvent(opts, 'TaskStateChanged', taskId, `task:${taskId}:failed`, 'info')
       await publishEvent(opts, 'Escalate', taskId, `task-502:${taskId}:${attempt}`, 'error')
@@ -281,8 +332,9 @@ export async function runTaskAgent(userOpts = {}) {
     const delay = Math.max(1, opts.baseDelayMs) * 2 ** (attempt - 1)
     await writeStatus(opts, taskId, {
       phase: 'running',
-      lastAction: `网关瞬态 502（code=0 空 reply）：第 ${attempt}/${attempts} 次退避 ${delay}ms 后重试（task-agent-runner）`,
-      lastError: `瞬态 502 待重试（attempt=${attempt}/${attempts}）：${tail(last.output)}`,
+      lastAction: `网关瞬态 502（code=0 空 reply）：第 ${attempt}/${attempts} 次退避 ${delay}ms 后重试（task-agent-runner）` +
+        ` · 日志尾行：${progress.tail || '—'} · 错误码：${progress.code}`,
+      lastError: `错误码：${progress.code}；瞬态 502 待重试（attempt=${attempt}/${attempts}）：${tail(last.output)}`,
     })
     await opts.sleep(delay)
   }
