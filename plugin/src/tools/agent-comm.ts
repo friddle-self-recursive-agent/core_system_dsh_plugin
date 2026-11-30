@@ -32,7 +32,7 @@ export const AGENT_COMM_TOOL_NAMES = [...AGENT_COMM_KINDS]
  * agent-comm 四 op 工具装配（E5b；cross-agent.md §5 协议 v0.1）：
  *   ctx.tools.register 四工具（dispatch/query/interrupt/inbox）——工具宿主=本 plugin
  *   对 dsh 宿主工具面的贡献（R-ENG-3 归属裁决 2026-11-25：非 connector 驱动，不入
- *   common_connector）。传输=同机进程内注册表（ctx.agents 活体 + 文档面 Agent 对象解析）；
+ *   connectops-mail）。传输=同机进程内注册表（ctx.agents 活体 + 文档面 Agent 对象解析）；
  *   会话控制器 prompt/cancel 面=回调式 inject 软出现（§1.11 补注①教训：声明式 inject
  *   加新服务名会 cordis apply 停等=整面板缺席）。
  * 防御面：tools/agents/sessionController 任一缺席宿主=对应能力不注册/解析必拒，不炸宿主；
