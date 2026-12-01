@@ -150,7 +150,24 @@ export function mountConsoleWeb(
   if (!haveAll) return []
   const out = [
     // 默认入口：无版本词形（公开壳页——静态只读 HTML 面无数据泄漏面；数据/写面栅栏零改动）。
-    webServer.register({ kind: 'exact', path: '/core-console', handler: createConsoleShellHandler({}) }),
+    // 2026-12-01 用户令（#215 首页 console 化）：`/` 直达 console 工作台——根路径 302 到
+  // /core-console/（dsh 原宿主页退到 /_dsh 或直接访问端口；此处只做入口重定向，不改鉴权）。
+  webServer.register({
+    kind: 'exact', path: '/',
+    handler: (req: HttpReqLike, res: HttpResLike) => {
+      // 带 Accept: text/html 的浏览器导航才重定向；API/探针请求（curl、healthz 类）保持原行为。
+      const accept = String((req.headers && (req.headers as any).accept) || '');
+      if (accept.includes('text/html')) {
+        res.statusCode = 302;
+        res.setHeader('Location', '/core-console/');
+        res.end();
+        return;
+      }
+      res.statusCode = 401;
+      res.end();
+    },
+  }),
+  webServer.register({ kind: 'exact', path: '/core-console', handler: createConsoleShellHandler({}) }),
     webServer.register({ kind: 'exact', path: '/core-console/', handler: createConsoleShellHandler({}) }),
     // 历史 v2 词形=302 兼容（2026-11-27 用户裁决：不再叫 v2，v1 删除）。
     webServer.register({ kind: 'exact', path: CONSOLE_LEGACY_V2_PATH, handler: createConsoleLegacyRedirectHandler() }),
