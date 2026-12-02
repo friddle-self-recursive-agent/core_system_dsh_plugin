@@ -1,7 +1,7 @@
 // bridge.ts —— cored 对象读面桥（契约：core_system_instance/runtime/cored-bridge.md）。
 // R-ENG-7 拆分：原 index.ts 的查询句柄/投影/就绪行解析收拢于此，零语义变化。
 // 只发 GET，不引入新写路径——写路径唯一入口仍是 cored 的 POST /v1/apply 且缺省关闭。
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { FetchLike } from './http.ts'
 
@@ -146,10 +146,31 @@ export async function probeScheme(base: string, bridge: CoreSystemBridge): Promi
 /** 写 cored 地址发现文件（R-UX-8；部署侧配置路径，0600；失败不阻断宿主——CLI 仍可显式 --server）。 */
 export function writeCoredAddr(file: string | undefined, url: string): void {
   if (!file || !url) return
+  const want = url.replace(/\/+$/, "") + "\n"
   try {
     mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, url.replace(/\/+$/, '') + '\n', { mode: 0o600 })
+    writeFileSync(file, want, { mode: 0o600 })
+    // #247：回写校验——桥 rebind / 多实例写入都可能让 addr 文件与真实监听不一致，
+    // 而 cored 启动时正是读这份文件当投递地址；读回比对，不一致就重写一次并留痕。
+    let got = ""
+    try {
+      got = readFileSync(file, "utf8")
+    } catch {
+      got = ""
+    }
+    if (got !== want) {
+      console.error(
+        "[core-system-diag] addr 文件回写校验失败 file=%s want=%j got=%j（已重写）",
+        file,
+        want.trim(),
+        got.trim(),
+      )
+      writeFileSync(file, want, { mode: 0o600 })
+    } else {
+      console.error("[core-system-diag] addr 文件回写 ok file=%s value=%s", file, want.trim())
+    }
   } catch (e) {
-    console.error('[core-system-diag] cored 地址文件写入失败 %s: %s', file, String((e as Error)?.message ?? e))
+    console.error("[core-system-diag] cored 地址文件写入失败 %s: %s", file, String((e as Error)?.message ?? e))
   }
 }
+
