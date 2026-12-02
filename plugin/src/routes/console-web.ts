@@ -38,25 +38,57 @@ export function resolveWebDistDir(): string | null {
 const ASSET_WHITELIST: Record<string, string> = {
   'console.js': 'application/javascript; charset=utf-8',
   'console.css': 'text/css; charset=utf-8',
-  /* #258：产物自证版本——esbuild 同步产出 dist/version.json（commit/buildTime/describe）。
+  /* #258：产物自证版本——esbuild 同步产出 dist/version.json（commit/buildTime/describe/assets）。
    * 不白名单它，线上就无法回答「这是哪一版前端」；与 dist 同目录、同 no-store 口径。 */
   'version.json': 'application/json; charset=utf-8',
+}
+
+/** 内容指纹产物（#260）：`console.<sha256 前 8 位>.js|css`——命名即版本，可长缓存。
+ * 只认 8 位小写十六进制 + 两种扩展，路径遍历/其它名一律不放行（白名单本条仍是 fail-closed）。 */
+const HASHED_ASSET = /^console\.[0-9a-f]{8}\.(js|css)$/;
+
+/** 产物解析：返回 content-type + 是否可长缓存（指纹名=immutable；兼容别名/版本文件=no-store）。 */
+function assetOf(name: string): { type: string; immutable: boolean } | null {
+  const fixed = ASSET_WHITELIST[name];
+  if (fixed) return { type: fixed, immutable: false };
+  const m = HASHED_ASSET.exec(name);
+  if (!m) return null;
+  return {
+    type: m[1] === 'js' ? 'application/javascript; charset=utf-8' : 'text/css; charset=utf-8',
+    immutable: true,
+  };
+}
+
+/** 壳页资产名：version.json 的 assets.js/css 优先（指纹名），缺席=兼容别名 + mtime 版本参数。 */
+function assetNamesOf(dist: string | null): { js: string; css: string; hashed: boolean } {
+  const fallback = { js: 'console.js', css: 'console.css', hashed: false }
+  if (!dist) return fallback
+  try {
+    const meta = JSON.parse(readFileSync(join(dist, 'version.json'), 'utf8'))
+    const js = typeof meta?.assets?.js === 'string' ? meta.assets.js : ''
+    const css = typeof meta?.assets?.css === 'string' ? meta.assets.css : ''
+    if (HASHED_ASSET.test(js) && HASHED_ASSET.test(css)) return { js, css, hashed: true }
+  } catch { /* 无 version.json/坏载荷=别名兜底，不阻断壳页 */ }
+  return fallback
 }
 
 function shellHtml(): string {
   // 资产版本参数=产物 mtime：上游公网反代（NPM）对同 URL 有缓存——重部署后 mtime 变化即击穿。
   const dist = resolveWebDistDir()
   const v = dist ? String(statSync(join(dist, 'console.js')).mtimeMs | 0) : '0'
+  /* #260：优先用 dist/version.json 里的**指纹名**（console.<hash8>.js|css）——命名即版本，
+   * 可长缓存；mtime 探针只作无 version.json 时的兼容兜底（旧产物/半构建）。 */
+  const names = assetNamesOf(dist)
   const bases = `window.__CORE_CONSOLE_BASES__={api:'/core-console/api',ws:(location.protocol==='https:'?'wss://':'ws://')+location.host+'/core-console/ws',apply:'/core-console/apply',drafts:'/core-console/drafts'};`
   return '<!doctype html>\n<html lang="zh">\n<head>\n<meta charset="utf-8">\n' +
     '<meta name="viewport" content="width=device-width,initial-scale=1">\n' +
     '<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%234d6bfe%22/%3E%3Ctext x=%2216%22 y=%2222%22 font-size=%2218%22 font-family=%22sans-serif%22 font-weight=%22700%22 fill=%22white%22 text-anchor=%22middle%22%3EC%3C/text%3E%3C/svg%3E">\n' +
     '<title>Core Console（核心控制台）</title>\n' +
-    '<link rel="stylesheet" href="' + CONSOLE_WEB_ASSETS_PREFIX + '/console.css?v=' + v + '">\n' +
+    '<link rel="stylesheet" href="' + CONSOLE_WEB_ASSETS_PREFIX + '/' + names.css + (names.hashed ? '' : '?v=' + v) + '">\n' +
     '<script>' + bases + '</script>\n</head>\n<body>\n' +
     '<div data-core-console></div>\n' +
     '<script src="/core-console/chatfaces.js?v=' + v + '"></script>\n' +
-    '<script src="' + CONSOLE_WEB_ASSETS_PREFIX + '/console.js?v=' + v + '"></script>\n</body>\n</html>\n'
+    '<script src="' + CONSOLE_WEB_ASSETS_PREFIX + '/' + names.js + (names.hashed ? '' : '?v=' + v) + '"></script>\n</body>\n</html>\n'
 }
 
 /** 鉴权栅栏（fail-closed）：栅栏缺席=401 拒全部；在册=按宿主判定（undefined=放行）。 */
@@ -105,8 +137,8 @@ export function createConsoleAssetHandler(opts: { reject?: (req: { headers: unkn
     }
     const target = new URL(String(req.url ?? '/'), 'http://localhost')
     const name = basename(decodeURIComponent(target.pathname.slice(CONSOLE_WEB_ASSETS_PREFIX.length)))
-    const ctype = ASSET_WHITELIST[name]
-    if (!ctype) { sendJson(res, 404, { error: 'not found（产物白名单：console.js/console.css/version.json）' }); return }
+    const asset = assetOf(name)
+    if (!asset) { sendJson(res, 404, { error: 'not found（产物白名单：console[.<hash8>].js/css、version.json）' }); return }
     const dir = resolveWebDistDir()
     if (!dir) { sendJson(res, 503, { error: 'web/dist 产物缺席' }); return }
     let body: Buffer
@@ -115,8 +147,9 @@ export function createConsoleAssetHandler(opts: { reject?: (req: { headers: unkn
       return
     }
     res.statusCode = 200
-    res.setHeader('content-type', ctype)
-    res.setHeader('cache-control', 'no-store')
+    res.setHeader('content-type', asset.type)
+    /* #260：指纹名可长缓存（改一行=换名，旧名自然失效）；别名/版本文件仍 no-store。 */
+    res.setHeader('cache-control', asset.immutable ? 'public, max-age=31536000, immutable' : 'no-store')
     res.end(body)
   }
 }

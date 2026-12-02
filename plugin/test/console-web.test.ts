@@ -79,6 +79,37 @@ test('assets 白名单：js/css 200+ctype；其他名与遍历词形 404', () =>
   assert.match(resT.body, /\/\* /)
 })
 
+test('#260 指纹产物：version.json.assets 命中→壳页引用指纹名（无 ?v），指纹名可长缓存、伪指纹 404', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cc-web-hash-'))
+  writeFileSync(join(dir, 'console.js'), '/* bundle */')
+  writeFileSync(join(dir, 'console.css'), '/* css */')
+  writeFileSync(join(dir, 'console.deadbeef.js'), '/* bundle */')
+  writeFileSync(join(dir, 'console.feedface.css'), '/* css */')
+  writeFileSync(join(dir, 'version.json'), JSON.stringify({ assets: { js: 'console.deadbeef.js', css: 'console.feedface.css' } }))
+  process.env.CORE_CONSOLE_WEB_DIST = dir
+
+  const { req, res } = fakeReqRes('/core-console/')
+  createConsoleShellHandler({ reject: () => undefined })(req, res)
+  assert.equal(res.statusCode, 200)
+  assert.match(res.body, /src="\/core-console\/assets\/console\.deadbeef\.js"/, '壳页引用指纹 js，且无 ?v（命名即版本）')
+  assert.match(res.body, /href="\/core-console\/assets\/console\.feedface\.css"/, '壳页引用指纹 css')
+
+  const handler = createConsoleAssetHandler({ reject: () => undefined })
+  for (const [name, ctype] of [['console.deadbeef.js', 'application/javascript'], ['console.feedface.css', 'text/css']] as const) {
+    const { req: rq, res: rs } = fakeReqRes(CONSOLE_WEB_ASSETS_PREFIX + '/' + name)
+    handler(rq, rs)
+    assert.equal(rs.statusCode, 200, name + ' 应 200')
+    assert.match(String((rs.headers as Record<string, string>)['content-type']), new RegExp(ctype))
+    assert.match(String((rs.headers as Record<string, string>)['cache-control']), /immutable/, name + ' 长缓存')
+  }
+  for (const bad of ['console.zzzzzzzz.js', 'console.deadbeef.js.map', 'console.deadbeef.json']) {
+    const { req: rq, res: rs } = fakeReqRes(CONSOLE_WEB_ASSETS_PREFIX + '/' + bad)
+    handler(rq, rs)
+    assert.equal(rs.statusCode, 404, bad + ' 不在白名单')
+  }
+  rmSync(dir, { recursive: true, force: true })
+})
+
 test('鉴权 fail-closed：显式声明栅栏缺席=401；被拒=403 透传；非 GET=405；公开词形（不声明键）放行', () => {
   process.env.CORE_CONSOLE_WEB_DIST = makeDist()
   const { req: r1, res: s1 } = fakeReqRes('/core-console/')
