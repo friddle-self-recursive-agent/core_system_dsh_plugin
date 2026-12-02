@@ -119,6 +119,16 @@ export function createServiceProjectsHandler(opts: {
  *  浏览器侧零写路径旁路（console-adoption.md §5 规则 1/2）。 */
 const UPSTREAM_ALLOWED = /^\/v1\//
 
+/** DELETE 放行的三条真删面（2026-12-02 用户令「其他对象都可以删除…运行时也可以删除」）：
+ *  ① 对象删除 /v1/objects/{kind}/{name}；② 单条运行记录 /v1/runs/{run}；
+ *  ③ 某 workflow 的运行时历史 /v1/workflows/{name}/history。
+ *  其余 DELETE 仍 405（只读 GET 面的写旁路不开——这三条是 DeletionOnly 显式白名单）。 */
+const DELETE_ALLOWED: RegExp[] = [
+  /^\/v1\/objects\/[^/]+\/[^/]+$/,
+  /^\/v1\/runs\/[^/]+$/,
+  /^\/v1\/workflows\/[^/]+\/history$/,
+]
+
 /**
  * console API 代理 handler（E2 数据通路核心，测试注入 fetch/bridge/reject 全独立）：
  *   浏览器 GET /core-console/api/v1/* → connection 鉴权栅栏 → cored GET <bridge.url>/v1/*
@@ -141,14 +151,23 @@ export function createConsoleApiHandler(opts: {
         return
       }
     }
-    if ((req.method ?? 'GET') !== 'GET') {
+    // 2026-12-02：对象删除面（DELETE /core-console/api/v1/objects/{kind}/{name}?scope=）
+    // 原实现只放行 GET——控制台的「删除」按钮走代理一律 405（实测 probe-wf-create 删除失败）。
+    const method = String(req.method ?? 'GET').toUpperCase()
+    if (method !== 'GET' && method !== 'DELETE') {
       res.statusCode = 405
-      res.setHeader('allow', 'GET')
+      res.setHeader('allow', 'GET, DELETE')
       res.end()
       return
     }
     const target = new URL(String(req.url ?? '/'), 'http://localhost')
     const rest = target.pathname.slice(CONSOLE_API_PREFIX.length)
+    if (method === 'DELETE' && !DELETE_ALLOWED.some((re) => re.test(rest.split('?')[0]))) {
+      res.statusCode = 405
+      res.setHeader('allow', 'GET')
+      res.end()
+      return
+    }
     if (!UPSTREAM_ALLOWED.test(rest) || rest.includes('..')) {
       sendJson(res, 404, { error: 'not found（只放行 cored /v1/ 只读面）' })
       return
@@ -159,7 +178,20 @@ export function createConsoleApiHandler(opts: {
     }
     let upstream: Awaited<ReturnType<FetchLike>>
     try {
-      upstream = await fetchImpl(opts.bridge.url.replace(/\/+$/, '') + rest + target.search)
+      // 2026-12-02：把浏览器的请求主体头透传给 cored——原实现零头转发，DELETE/写面到
+      // cored 一律匿名（实测删除被权限闸拒：subject=anonymous judged by role）。
+      const fwdHeaders: Record<string, string> = {}
+      const rawHeaders = (req.headers ?? {}) as Record<string, unknown>
+      for (const k of Object.keys(rawHeaders)) {
+        const lk = k.toLowerCase()
+        if (lk === 'x-core-subject' || lk === 'content-type' || lk === 'authorization') {
+          const v = rawHeaders[k]
+          if (typeof v === 'string') fwdHeaders[k] = v
+          else if (Array.isArray(v) && v.length) fwdHeaders[k] = String(v[0])
+        }
+      }
+      upstream = await fetchImpl(opts.bridge.url.replace(/\/+$/, '') + rest + target.search,
+        method === 'DELETE' ? { method: 'DELETE', headers: fwdHeaders } : undefined)
     } catch (e) {
       sendJson(res, 502, { error: `cored 不可达: ${String((e as Error)?.message ?? e)}` })
       return
