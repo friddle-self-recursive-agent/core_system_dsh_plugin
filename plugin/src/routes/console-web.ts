@@ -43,20 +43,27 @@ const ASSET_WHITELIST: Record<string, string> = {
   'version.json': 'application/json; charset=utf-8',
 }
 
-/** 内容指纹产物（#260）：`console.<sha256 前 8 位>.js|css`——命名即版本，可长缓存。
- * 只认 8 位小写十六进制 + 两种扩展，路径遍历/其它名一律不放行（白名单本条仍是 fail-closed）。 */
-const HASHED_ASSET = /^console\.[0-9a-f]{8}\.(js|css)$/;
+/** 指纹产物名（#260 拆包后形态）：`console.<HASH>.js`、`boot.<hash>.js`、
+ * `chunk-<name>.<HASH>.js`、`*.css`、`*.map`——单段文件名 + 扩展名词表。
+ * 白名单仍 fail-closed：不含路径分隔符、不含 `..`、扩展名不在词表即 404
+ * （与 cored /static 的「目录+扩展名」口径对齐，chunk 名不限定具体 hash 字符集）。 */
+const ASSET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\.(js|css|json|map)$/;
+const CTYPE_BY_EXT: Record<string, string> = {
+  js: 'application/javascript; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  json: 'application/json; charset=utf-8',
+  map: 'application/json; charset=utf-8',
+};
 
 /** 产物解析：返回 content-type + 是否可长缓存（指纹名=immutable；兼容别名/版本文件=no-store）。 */
 function assetOf(name: string): { type: string; immutable: boolean } | null {
   const fixed = ASSET_WHITELIST[name];
   if (fixed) return { type: fixed, immutable: false };
-  const m = HASHED_ASSET.exec(name);
-  if (!m) return null;
-  return {
-    type: m[1] === 'js' ? 'application/javascript; charset=utf-8' : 'text/css; charset=utf-8',
-    immutable: true,
-  };
+  if (!ASSET_NAME.test(name) || name.includes('..')) return null;
+  const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase();
+  const type = CTYPE_BY_EXT[ext];
+  if (!type) return null;
+  return { type, immutable: true };
 }
 
 /** 壳页资产名：version.json 的 assets.js/css 优先（指纹名），缺席=兼容别名 + mtime 版本参数。 */
@@ -67,7 +74,7 @@ function assetNamesOf(dist: string | null): { js: string; css: string; hashed: b
     const meta = JSON.parse(readFileSync(join(dist, 'version.json'), 'utf8'))
     const js = typeof meta?.assets?.js === 'string' ? meta.assets.js : ''
     const css = typeof meta?.assets?.css === 'string' ? meta.assets.css : ''
-    if (HASHED_ASSET.test(js) && HASHED_ASSET.test(css)) return { js, css, hashed: true }
+    if (ASSET_NAME.test(js) && ASSET_NAME.test(css)) return { js, css, hashed: true }
   } catch { /* 无 version.json/坏载荷=别名兜底，不阻断壳页 */ }
   return fallback
 }
@@ -142,7 +149,11 @@ export function createConsoleAssetHandler(opts: { reject?: (req: { headers: unkn
     const dir = resolveWebDistDir()
     if (!dir) { sendJson(res, 503, { error: 'web/dist 产物缺席' }); return }
     let body: Buffer
-    try { body = readFileSync(join(dir, name)) } catch {
+    try { body = readFileSync(join(dir, name)) } catch (e) {
+      /* 名在白名单词表内但产物不存在 = 404（不是「服务不可用」——避免探测面把缺失暴露成 503，
+       * 也让「未知名」与「已知但缺文件」同口径）。真读失败（EACCES 等）仍 503。 */
+      const code = (e as { code?: string })?.code
+      if (code === 'ENOENT') { sendJson(res, 404, { error: 'not found（产物不存在：' + name + '）' }); return }
       sendJson(res, 503, { error: 'web/dist 产物读取失败（' + name + '）' })
       return
     }
