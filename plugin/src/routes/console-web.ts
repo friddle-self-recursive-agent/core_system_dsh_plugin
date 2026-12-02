@@ -38,6 +38,9 @@ export function resolveWebDistDir(): string | null {
 const ASSET_WHITELIST: Record<string, string> = {
   'console.js': 'application/javascript; charset=utf-8',
   'console.css': 'text/css; charset=utf-8',
+  /* #258：产物自证版本——esbuild 同步产出 dist/version.json（commit/buildTime/describe）。
+   * 不白名单它，线上就无法回答「这是哪一版前端」；与 dist 同目录、同 no-store 口径。 */
+  'version.json': 'application/json; charset=utf-8',
 }
 
 function shellHtml(): string {
@@ -103,7 +106,7 @@ export function createConsoleAssetHandler(opts: { reject?: (req: { headers: unkn
     const target = new URL(String(req.url ?? '/'), 'http://localhost')
     const name = basename(decodeURIComponent(target.pathname.slice(CONSOLE_WEB_ASSETS_PREFIX.length)))
     const ctype = ASSET_WHITELIST[name]
-    if (!ctype) { sendJson(res, 404, { error: 'not found（产物白名单：console.js/console.css）' }); return }
+    if (!ctype) { sendJson(res, 404, { error: 'not found（产物白名单：console.js/console.css/version.json）' }); return }
     const dir = resolveWebDistDir()
     if (!dir) { sendJson(res, 503, { error: 'web/dist 产物缺席' }); return }
     let body: Buffer
