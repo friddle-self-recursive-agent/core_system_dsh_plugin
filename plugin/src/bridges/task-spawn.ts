@@ -7,6 +7,7 @@
 //   ③ 无命令=桥禁用（503 诚实降级）；同任务已有活会话=already-running（不重复拉起）；失败=502。
 // 红线：会话 ID 不在本桥产生——执行体心跳/Task.status.agentSession 回填；回执只给 sessionHint 锚。
 import { spawn } from 'node:child_process'
+import { writeCoredAddr } from "../bridge.ts"
 import { mkdirSync, writeFileSync, readFileSync, existsSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { TASK_SPAWN_PATH } from '../config.ts'
@@ -22,6 +23,8 @@ export async function mountTaskSpawnBridge(
   opts: {
     /** loopback 监听地址（host:port）；缺省 127.0.0.1 随机口。 */
     addr?: string
+    /** addr 文件：bind 后回写真实端口（#247——文件即真相）。 */
+    addrFile?: string
     /** 部署侧任务启动命令（固定命令，零参数）；空=桥禁用。 */
     command?: string
     /** 任务单飞锁目录（按 taskId 锁文件；空=不落锁——部署侧自行保证同任务单飞）。 */
@@ -159,5 +162,6 @@ export async function mountTaskSpawnBridge(
   const address = server.address()
   const bound = typeof address === 'object' && address !== null ? `${address.address}:${address.port}` : String(opts.addr ?? '')
   console.error('[core-system-diag] task spawn 桥 listener=%s（CORE_SYSTEM_TASK_SPAWN_ADDR 回填——cored 调度器路由）', bound)
+  if (opts.addrFile) writeCoredAddr(opts.addrFile, bound)
   return { addr: bound, stop: () => { server.close() } }
 }

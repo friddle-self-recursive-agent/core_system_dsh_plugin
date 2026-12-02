@@ -12,6 +12,7 @@
 // 红线：会话 ID 不在本桥产生——执行体心跳/回执 sessionId 由部署侧面回填（cored ack pid:<n>
 // 降级锚同 wake 桥 G-08 词形）；载荷不进命令（零注入面）。
 import { spawn } from 'node:child_process'
+import { writeCoredAddr } from "../bridge.ts"
 import { mkdirSync, writeFileSync, readFileSync, existsSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { SERVICE_SPAWN_PATH } from '../config.ts'
@@ -27,6 +28,8 @@ export async function mountServiceSpawnBridge(
   opts: {
     /** loopback 监听地址（host:port）；缺省 127.0.0.1 随机口。 */
     addr?: string
+    /** addr 文件：bind 后回写真实端口（#247——文件即真相）。 */
+    addrFile?: string
     /** 部署侧 service 会话启动命令（固定命令，零参数）；空=桥禁用。 */
     command?: string
     /** 单飞锁目录（按 workflow:run:node 锁文件；空=不落锁——部署侧自行保证单飞）。 */
@@ -166,5 +169,6 @@ export async function mountServiceSpawnBridge(
   const address = server.address()
   const bound = typeof address === 'object' && address !== null ? `${address.address}:${address.port}` : String(opts.addr ?? '')
   console.error('[core-system-diag] service spawn 桥 listener=%s（CORE_SYSTEM_SERVICE_SPAWN_ADDR 回填——cored service 节点路由）', bound)
+  if (opts.addrFile) writeCoredAddr(opts.addrFile, bound)
   return { addr: bound, stop: () => { server.close() } }
 }

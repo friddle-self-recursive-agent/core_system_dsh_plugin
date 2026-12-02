@@ -126,6 +126,7 @@ export default async function apply(ctx: any, config: Config = {}) {
       addr: process.env.CORE_SYSTEM_TASK_SPAWN_ADDR || undefined,
       command: config.taskSpawnCommand || process.env.CORE_SYSTEM_TASK_SPAWN_CMD || '',
       lockDir: config.taskSpawnLockDir || process.env.CORE_SYSTEM_TASK_SPAWN_LOCK_DIR || '',
+      addrFile: config.taskSpawnAddrFile,
     })
     if (taskSpawn) {
       process.env.CORE_SYSTEM_TASK_SPAWN_ADDR = taskSpawn.addr
@@ -144,6 +145,7 @@ export default async function apply(ctx: any, config: Config = {}) {
       addr: process.env.CORE_SYSTEM_SERVICE_SPAWN_ADDR || undefined,
       command: config.serviceSpawnCommand || process.env.CORE_SYSTEM_SERVICE_SPAWN_CMD || '',
       lockDir: config.serviceSpawnLockDir || process.env.CORE_SYSTEM_SERVICE_SPAWN_LOCK_DIR || '',
+      addrFile: config.serviceSpawnAddrFile,
     })
     if (serviceSpawn) {
       process.env.CORE_SYSTEM_SERVICE_SPAWN_ADDR = serviceSpawn.addr
