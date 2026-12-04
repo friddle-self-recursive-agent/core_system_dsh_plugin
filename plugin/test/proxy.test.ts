@@ -290,7 +290,22 @@ test('草稿落稿：客户端自带 fieldManager 不被覆盖（溯源串客户
   assert.equal(sent.fieldManager, 'console:editor:manual')
 })
 
-test('草稿弃稿：DELETE 子路径转发 cored DELETE（kind/name+scope 查询串透传）；POST 子路径=405', async () => {
+test('草稿作废：POST /drafts/supersede 转发 cored POST /v1/drafts/supersede；缺主=宿主补', async () => {
+  const f = okFetch({ count: 1, superseded: [] })
+  const res = makeRes()
+  await createDraftsHandler({ bridge: { url: 'http://127.0.0.1:9/' }, reject: () => undefined, fetchImpl: f })(
+    { method: 'POST', url: CONSOLE_DRAFTS_PATH + '/supersede', headers: {},
+      body: JSON.stringify({ anchor: 'Proposal/global/p', keep: 'Proposal/global/p' }) },
+    res)
+  assert.equal(res.statusCode, 200)
+  assert.equal(f.calls[0], 'http://127.0.0.1:9/v1/drafts/supersede')
+  const sent = JSON.parse((f as any).lastBody ?? '{}')
+  assert.equal(sent.anchor, 'Proposal/global/p')
+  assert.equal(sent.keep, 'Proposal/global/p')
+  assert.equal(sent.fieldManager, DEFAULT_DRAFT_FIELD_MANAGER)
+})
+
+test('草稿弃稿：DELETE 子路径转发 cored DELETE（kind/name+scope 查询串透传）；POST 普通子路径仍 405', async () => {
   const f = okFetch({})
   const h = createDraftsHandler({ bridge: { url: 'http://127.0.0.1:9/' }, reject: () => undefined, fetchImpl: f })
   const res = makeRes()

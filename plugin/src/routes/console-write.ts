@@ -113,6 +113,45 @@ export function createDraftsHandler(opts: {
     const url = new URL(String(req.url ?? '/'), 'http://localhost')
     const rest = url.pathname.slice(CONSOLE_DRAFTS_PATH.length)
     const base = opts.bridge.url.replace(/\/+$/, '')
+    // 同 anchor 批量作废（req-proposal-discuss-and-reapply）：POST 子路径 supersede 独立转发，
+    // 不与 exact 落稿混用（后者仍只收 POST /drafts；其余子路径仍 DELETE 弃稿）。
+    if (rest === '/supersede') {
+      if ((req.method ?? 'GET') !== 'POST') {
+        res.statusCode = 405
+        res.setHeader('allow', 'POST')
+        res.end()
+        return
+      }
+      let parsed: Record<string, unknown>
+      try {
+        parsed = JSON.parse((await readRequestBody(req)) || '{}')
+      } catch {
+        sendJson(res, 400, { error: '请求体不可解析（需 JSON 对象）' })
+        return
+      }
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        sendJson(res, 400, { error: '请求体不可解析（需 JSON 对象）' })
+        return
+      }
+      if (!parsed.fieldManager) parsed.fieldManager = defaultFM
+      let out: Awaited<ReturnType<FetchLike>>
+      try {
+        out = await fetchImpl(base + '/v1/drafts/supersede', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(parsed),
+        })
+      } catch (e) {
+        sendJson(res, 502, { error: `cored 不可达: ${String((e as Error)?.message ?? e)}` })
+        return
+      }
+      const text = await out.text()
+      res.statusCode = out.status
+      res.setHeader('content-type', 'application/json; charset=utf-8')
+      res.setHeader('cache-control', 'no-store')
+      res.end(text)
+      return
+    }
     if (rest === '' || rest === '/') {
       // 落稿 upsert（exact 段）：{kind,scope,name,content,fieldManager,reasonRef,baseResourceVersion}
       if ((req.method ?? 'GET') !== 'POST') {
