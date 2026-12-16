@@ -12,6 +12,64 @@ export interface ChatFacesDeps {
   prompt: ((req: { sessionId: string; requestId: string; mode: 'queue' | 'steer'; content: { type: 'text'; text: string }[] }) => Promise<unknown>) | null
 }
 
+/** 作答依赖（人机协同·智能体提问）：宿主 userQuestions.answer(agent,callId,{answers}) 真通路。
+ * 缺席=503 显式错误，绝不把「普通消息发送」冒充已作答。 */
+export interface ChatAnswerDeps {
+  answer: ((req: { sessionId: string; callId: string; answers: { id: string; selected?: string[]; custom?: string }[] }) => Promise<unknown>) | null
+}
+
+/** 作答回灌处理器：校验载荷 → 宿主 userQuestions.answer → 如实回执。
+ * 宿主未注入=503；答案空/题号缺=400；宿主拒绝（题号不匹配/已答/会话非活体）=502 带原因。 */
+export function createChatAnswerHandler(opts: {
+  deps: ChatAnswerDeps
+  reject?: (req: { headers: unknown }) => 401 | 403 | undefined
+}) {
+  return async function chatAnswerHandler(req: HttpReqLike, res: HttpResLike): Promise<void> {
+    if (!opts.reject) { res.statusCode = 401; res.end(); return }
+    const rejection = opts.reject({ headers: req.headers })
+    if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+    if ((req.method ?? 'POST') !== 'POST') {
+      res.statusCode = 405
+      res.setHeader('allow', 'POST')
+      res.end()
+      return
+    }
+    if (typeof opts.deps.answer !== 'function') {
+      sendJson(res, 503, { error: '宿主 userQuestions.answer 面未就绪——作答未落投（不冒充已回答）' })
+      return
+    }
+    let body: { sessionId?: unknown; callId?: unknown; answers?: unknown }
+    try {
+      body = JSON.parse((await readRequestBody(req)) || '{}')
+    } catch {
+      sendJson(res, 400, { error: '答案请求体不是合法 JSON' })
+      return
+    }
+    const sessionId = String(body.sessionId || '').trim()
+    const callId = String(body.callId || '').trim()
+    const answers = Array.isArray(body.answers) ? body.answers : []
+    if (!sessionId || !callId || !answers.length) {
+      sendJson(res, 400, { error: 'sessionId、callId 与 answers 均必填' })
+      return
+    }
+    const clean = answers.map((a: any) => ({
+      id: String(a?.id || '').trim(),
+      selected: Array.isArray(a?.selected) ? a.selected.map((x: unknown) => String(x)) : [],
+      ...(a?.custom ? { custom: String(a.custom) } : {}),
+    }))
+    if (clean.some((a: { id: string }) => !a.id) || clean.length > 50) {
+      sendJson(res, 400, { error: '答案题号必填且单次不超过 50 题' })
+      return
+    }
+    try {
+      await opts.deps.answer({ sessionId, callId, answers: clean })
+      sendJson(res, 200, { ok: true, sessionId, callId })
+    } catch (e) {
+      sendJson(res, 502, { error: '作答回灌失败: ' + String((e as Error)?.message ?? e) })
+    }
+  }
+}
+
 const CLIENT_JS = `/* chatfaces.js —— 控制台对话通路页面端（window.__CC.chatFaces → 自有对话面数据面）。
  * send=queue/steer 双词形落投（受理词形由调用侧按 state 如实选）；stop=cancel 真通路
  * （会话控制器 cancel 面——面缺席=503 显式缺席）；sessions/transcript/state/create=宿主转录桥。 */
@@ -63,6 +121,15 @@ const CLIENT_JS = `/* chatfaces.js —— 控制台对话通路页面端（windo
   };
   f.state = function (sessionId) {
     return call('/core-console/chat-state?sessionId=' + encodeURIComponent(String(sessionId || '')));
+  };
+  /* 人机协同·智能体提问作答：宿主 userQuestions.answer 真通路（按 callId 回灌 structured
+   * answer，宿主 steer 让会话继续）。宿主面缺席=503 显式错误，不冒充已作答。 */
+  f.answerQuestion = function (sessionId, callId, answers) {
+    return call('/core-console/chat-answer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: String(sessionId || ''), callId: String(callId || ''), answers: answers || [] }),
+    });
   };
   f.create = function () {
     return call('/core-console/chat-create', { method: 'POST' });

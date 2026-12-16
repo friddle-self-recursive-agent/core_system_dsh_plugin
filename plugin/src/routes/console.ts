@@ -18,11 +18,11 @@ import { createChatTranscriptReadHandler, createChatCreateHandler, type SessionC
 import { createTaskSessionsHandler } from '../bridges/task-sessions.ts'
 import { createConsoleWsUpgradeHandler } from './wsproxy.ts'
 import { mountConsoleWeb } from './console-web.ts'
-import { createChatFacesClientHandler, createChatSendHandler, createChatStopHandler, type ChatFacesDeps } from '../bridges/chatfaces.ts'
+import { createChatFacesClientHandler, createChatSendHandler, createChatStopHandler, createChatAnswerHandler, type ChatFacesDeps, type ChatAnswerDeps } from '../bridges/chatfaces.ts'
 import { createChatUploadHandler, createChatUploadAssetHandler,
   CONSOLE_CHAT_UPLOAD_PATH, CONSOLE_CHAT_UPLOAD_ASSETS } from '../bridges/chatupload.ts'
 import { fetchCtx37Pack, mergeCtx37Payload, createCtx37PromptDecorator, createCtx37RecapHandler } from '../bridges/ctxpack.ts'
-import { CONSOLE_CHAT_SEND_PATH, CONSOLE_CHAT_STOP_PATH, CONSOLE_CHATFACES_CLIENT_PATH, CONSOLE_EVENT_PUB_PATH,
+import { CONSOLE_CHAT_SEND_PATH, CONSOLE_CHAT_STOP_PATH, CONSOLE_CHAT_ANSWER_PATH, CONSOLE_CHATFACES_CLIENT_PATH, CONSOLE_EVENT_PUB_PATH,
   CONSOLE_CHAT_SESSIONS_PATH, CONSOLE_CHAT_CREATE_PATH, CONSOLE_CHAT_TRANSCRIPT_PATH, CONSOLE_CHAT_STATE_PATH, CONSOLE_TASK_SESSIONS_PATH, CONSOLE_CTX37_RECAP_PATH } from '../config.ts'
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -226,7 +226,22 @@ export function mountConsoleRoutes(ctx: {
 }, bridge: { url: string }, applySubject: ApplySubject = DEFAULT_APPLY_SUBJECT, comm?: CommState, serviceProjectsRoot?: string): void {  if (typeof ctx.inject !== 'function') return // 防御面：无 inject 能力的宿主（测试假体/极简壳）零影响
   // 对话通路 prompt/cancel 面（chat-send/chat-stop 后端——sessionController 直调；selfheal 桥同款软出现）
   const chatDeps: ChatFacesDeps & { cancel?: ((req: { sessionId: string }) => unknown) | null } = { prompt: null, cancel: null }
+  const answerDeps: ChatAnswerDeps = { answer: null }
   const transcriptDeps: SessionControllerDeps = { sc: null }
+  /* 人机协同·智能体提问作答：宿主 userQuestions.answer 需「活体 root agent」——
+   * 按 sessionId 从 agents 注册表解析；缺席不注册（handler 503 显式未就绪）。 */
+  ctx.inject(['userQuestions', 'agents'], (sub: any) => {
+    const uq = Reflect.get(sub, 'userQuestions')
+    const agents = Reflect.get(sub, 'agents')
+    if (uq && typeof uq.answer === 'function' && agents && typeof agents.get === 'function') {
+      answerDeps.answer = async ({ sessionId, callId, answers }) => {
+        const agent = agents.get(sessionId)
+        if (!agent) throw new Error('目标会话不在本进程活体注册表（sessionId=' + sessionId + '）——作答无法回灌')
+        return uq.answer(agent, callId, { answers })
+      }
+      console.error('[core-system-diag] userQuestions.answer 面已接（人机协同作答回灌）')
+    }
+  })
   // issue #37 第一段/第二段：首个 prompt 真注入 ContextPack 背景前缀，跨轮 prefix 稳定复用。
   const decoratePrompt = createCtx37PromptDecorator({ bridge })
   ctx.inject(['sessionController'], (sub: any) => {
@@ -298,6 +313,11 @@ export function mountConsoleRoutes(ctx: {
     unregisters.push(webServer.register({
       kind: 'exact', path: CONSOLE_CHAT_STOP_PATH,
       handler: createChatStopHandler({ deps: chatDeps, reject }),
+    }))
+    // 智能体提问作答回灌（人机协同 → 宿主 userQuestions.answer → 会话继续）
+    unregisters.push(webServer.register({
+      kind: 'exact', path: CONSOLE_CHAT_ANSWER_PATH,
+      handler: createChatAnswerHandler({ deps: answerDeps, reject }),
     }))
     // 聊天图片上传 + 静态 serve（2026-11-27：发图走上传 + markdown 引用，agent prompt 契约不变）
     unregisters.push(webServer.register({

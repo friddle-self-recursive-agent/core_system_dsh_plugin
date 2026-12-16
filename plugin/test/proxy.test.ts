@@ -20,7 +20,7 @@ import { mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CONSOLE_CHAT_UPLOAD_PATH, CONSOLE_CHAT_UPLOAD_ASSETS } from '../src/bridges/chatupload.ts'
-import { CONSOLE_LEGACY_V2_PATH, CONSOLE_WEB_ASSETS_PREFIX, CONSOLE_CHAT_SEND_PATH, CONSOLE_CHAT_STOP_PATH, CONSOLE_CHATFACES_CLIENT_PATH, CONSOLE_EVENT_PUB_PATH,
+import { CONSOLE_LEGACY_V2_PATH, CONSOLE_WEB_ASSETS_PREFIX, CONSOLE_CHAT_SEND_PATH, CONSOLE_CHAT_STOP_PATH, CONSOLE_CHAT_ANSWER_PATH, CONSOLE_CHATFACES_CLIENT_PATH, CONSOLE_EVENT_PUB_PATH,
   CONSOLE_CHAT_SESSIONS_PATH, CONSOLE_CHAT_CREATE_PATH, CONSOLE_CHAT_TRANSCRIPT_PATH, CONSOLE_CHAT_STATE_PATH } from '../src/config.ts'
 
 function okFetch(body: unknown, status = 200): FetchLike & { calls: string[]; lastBody?: string } {
@@ -127,6 +127,7 @@ test('mountConsoleRoutes：webServer+connection 在场=读代理 prefix + Apply 
     ['exact', CONSOLE_CHAT_SEND_PATH],
     ['exact', CONSOLE_CHATFACES_CLIENT_PATH],
     ['exact', CONSOLE_CHAT_STOP_PATH],
+    ['exact', CONSOLE_CHAT_ANSWER_PATH],
     ['exact', CONSOLE_CHAT_UPLOAD_PATH],
     ['prefix', CONSOLE_CHAT_UPLOAD_ASSETS],
     ['exact', CONSOLE_EVENT_PUB_PATH],
@@ -136,6 +137,7 @@ test('mountConsoleRoutes：webServer+connection 在场=读代理 prefix + Apply 
     ['exact', CONSOLE_CHAT_CREATE_PATH],
     ['exact', '/core-console/task-sessions'],
     ['exact', '/core-console/ctx37-recap'],
+    ['exact', '/'],
     ['exact', '/core-console'],
     ['exact', '/core-console/'],
     ['exact', CONSOLE_LEGACY_V2_PATH],

@@ -103,6 +103,8 @@ export const CONSOLE_CHAT_CREATE_PATH = '/core-console/chat-create'
 export const CONSOLE_CHAT_TRANSCRIPT_PATH = '/core-console/chat-transcript'
 export const CONSOLE_CHAT_STATE_PATH = '/core-console/chat-state'
 export const CONSOLE_CHAT_STOP_PATH = '/core-console/chat-stop'
+// 智能体提问作答回灌（人机协同 → agent session 继续）：宿主 userQuestions.answer 真通路。
+export const CONSOLE_CHAT_ANSWER_PATH = '/core-console/chat-answer'
 export const CONSOLE_CHATFACES_CLIENT_PATH = '/core-console/chatfaces.js'
 // Task→真实 dsh session 映射（journal taskId 反查；旧 agentSession=taskId 不是 sessionId）
 export const CONSOLE_TASK_SESSIONS_PATH = '/core-console/task-sessions'

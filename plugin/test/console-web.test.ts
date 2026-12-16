@@ -160,18 +160,18 @@ test('装配：产物缺席=零 console-web 面；产物在册=五路由注册+d
   }
   const disposers = mountConsoleWeb(webServer as never, () => undefined)
   assert.deepEqual(registered.map((r) => r.path), [
-    '/core-console', '/core-console/', CONSOLE_LEGACY_V2_PATH, CONSOLE_LEGACY_V2_PATH + '/', CONSOLE_WEB_ASSETS_PREFIX,
+    '/', '/core-console', '/core-console/', CONSOLE_LEGACY_V2_PATH, CONSOLE_LEGACY_V2_PATH + '/', CONSOLE_WEB_ASSETS_PREFIX,
   ])
-  assert.equal(disposers.length, 5)
+  assert.equal(disposers.length, 6)
   disposers.forEach((d) => d())
-  assert.equal(un.length, 5, 'disposer 逐条可清理')
+  assert.equal(un.length, 6, 'disposer 逐条可清理')
 
   const empty = mkdtempSync(join(tmpdir(), 'cc-web-empty2-'))
   process.env.CORE_CONSOLE_WEB_DIST = empty
   if (resolveWebDistDir() === null) {
     assert.deepEqual(mountConsoleWeb(webServer as never, () => undefined), [])
   } else {
-    assert.equal(mountConsoleWeb(webServer as never, () => undefined).length, 5, 'pin 面在册=仍成套注册（回落词形）')
+    assert.equal(mountConsoleWeb(webServer as never, () => undefined).length, 6, 'pin 面在册=仍成套注册（回落词形）')
   }
 })
 
